@@ -2449,7 +2449,7 @@ impl Render for MiddleIsland {
         pic.glass[2] += prefix_now;
         // An app came or went: everything goes to its new place from where it was drawn (in screen coordinates, `width_glide.rs`).
         let start = host::middle_window_start(mon, cx).map_or(0.0, |x| x as f32 / env.unit());
-        // (the dock was laid out anew in the middle of it: the motion starts again from what is drawn)
+        // (a side island goes to another width: this one starts the motion, and all of them go by its clock)
         let asked = host::take_glide_wanted(mon, cx);
         if asked && self.glide_from.is_none() {
             self.glide_from = self.standing(cx);

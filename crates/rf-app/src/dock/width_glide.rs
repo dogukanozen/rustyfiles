@@ -128,7 +128,11 @@ impl Glide {
 
     /// How far item `ix` is from its place, and how much of it is seen.
     pub fn item(&self, ix: usize, now_ms: u64) -> (f32, f32) {
-        let left = self.left(now_ms);
+        self.item_at(ix, self.left(now_ms))
+    }
+
+    /// The same with `left` of the way to go, for a row that goes along with another one's motion.
+    pub fn item_at(&self, ix: usize, left: f32) -> (f32, f32) {
         self.from.get(ix).map_or((0.0, 1.0), |&(from, seen)| (from * left, (1.0 - (1.0 - seen) * left).clamp(0.0, 1.0)))
     }
 
@@ -145,14 +149,115 @@ impl Glide {
 
     /// The items on their way out, as they are drawn now.
     pub fn going(&self, now_ms: u64) -> impl Iterator<Item = Seat> + '_ {
-        let left = self.left(now_ms);
+        self.going_at(self.left(now_ms))
+    }
+
+    pub fn going_at(&self, left: f32) -> impl Iterator<Item = Seat> + '_ {
+        let left = left.clamp(0.0, 1.0);
         self.going.iter().map(move |g| Seat { x: g.seat.x + g.drift * (1.0 - left), seen: g.seat.seen * left, ..g.seat.clone() })
+    }
+}
+
+/// The right island's own row (the tray icons, their chevron and line, the island's buttons) while its glass goes to another width. It has
+/// no clock: how much of the way is left is the island's (`host::stretch_of`). Places are measured from the island's far end, where
+/// the clock and the bell are.
+#[derive(Default)]
+pub struct Row {
+    places: Vec<(String, f32, f32)>,
+    drawn: Standing,
+    /// The motion, and how much of the island's way was left when it began.
+    glide: Option<(Glide, f32)>,
+    /// The number of the island's motion this goes with.
+    run: u32,
+}
+
+impl Row {
+    /// The row stands at `places` (key, x, width) with `left` of the way to go of the island's motion number `run`. When that starts
+    /// anew the row goes on from what is drawn too, whether its places are others or not.
+    pub fn sync(&mut self, places: Vec<(String, f32, f32)>, left: f32, run: u32) {
+        if places != self.places || (run != self.run && self.glide.is_some()) {
+            let now: Vec<(&str, f32, f32)> = places.iter().map(|(k, x, w)| (k.as_str(), *x, *w)).collect();
+            let start = || (Glide::start(std::mem::take(&mut self.drawn), &now, (0.0, 0.0), 0, GLIDE_MS), left);
+            self.glide = (left > 0.0 && !self.places.is_empty()).then(start);
+            self.places = places;
+        }
+        self.run = run;
+        if left == 0.0 {
+            self.glide = None;
+        }
+        let left = self.share(left);
+        let seat = |ix: usize, (key, x, w): &(String, f32, f32)| {
+            let (by, seen) = self.glide.as_ref().map_or((0.0, 1.0), |(g, _)| g.item_at(ix, left));
+            Seat { key: key.clone(), icon: None, x: x + by, w: *w, seen }
+        };
+        let seats = self.places.iter().enumerate().map(|(ix, p)| seat(ix, p)).collect();
+        let going = self.glide.iter().flat_map(|(g, _)| g.going_at(left)).collect();
+        self.drawn = Standing { seats, going, glass: (0.0, 0.0) };
+    }
+
+    fn share(&self, left: f32) -> f32 {
+        self.glide.as_ref().map_or(0.0, |(_, begun)| left / begun)
+    }
+
+    /// How far from its place this one is drawn, and how much of it is seen.
+    pub fn of(&self, key: &str) -> (f32, f32) {
+        let at = self.places.iter().position(|(k, ..)| k == key);
+        at.map_or((0.0, 1.0), |ix| (self.drawn.seats[ix].x - self.places[ix].1, self.drawn.seats[ix].seen))
+    }
+
+    /// The place of one of them at the end, from the island's far end.
+    pub fn place(&self, key: &str) -> Option<f32> {
+        self.places.iter().find(|(k, ..)| k == key).map(|p| p.1)
+    }
+
+    /// Those that have gone, where they are drawn now.
+    pub fn going(&self) -> &[Seat] {
+        &self.drawn.going
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{GLIDE_MS, Glide, Seat, Standing, same_items};
+    use super::{GLIDE_MS, Glide, Row, Seat, Standing, same_items};
+
+    #[test]
+    fn a_tray_icon_that_comes_moves_the_others_from_where_they_were() {
+        let places = |list: &[(&str, f32)]| list.iter().map(|&(k, x)| (k.to_string(), x, 28.0)).collect::<Vec<_>>();
+        let (one, two) = (places(&[("a", -228.0), ("line", -192.0)]), places(&[("a", -256.0), ("b", -228.0), ("line", -192.0)]));
+        let mut row = Row::default();
+        row.sync(one.clone(), 0.0, 1);
+        assert_eq!(row.of("a"), (0.0, 1.0));
+        row.sync(two.clone(), 1.0, 1);
+        assert_eq!((row.of("a"), row.of("b").1, row.of("line")), ((28.0, 1.0), 0.0, (0.0, 1.0)));
+        row.sync(two.clone(), 0.5, 1);
+        assert_eq!((row.of("a"), row.of("b").1), ((14.0, 1.0), 0.5));
+        // it goes again before it was there: everything goes on from where it is drawn
+        row.sync(one.clone(), 1.0, 1);
+        assert_eq!((row.of("a"), row.going().len(), row.going()[0].seen), ((-14.0, 1.0), 1, 0.5));
+        row.sync(one.clone(), 0.0, 1);
+        assert_eq!((row.of("a"), row.going().len()), ((0.0, 1.0), 0));
+        // a change of its order, with the island as wide as before, is there at once
+        row.sync(places(&[("line", -228.0), ("a", -192.0)]), 0.0, 1);
+        assert_eq!(row.of("a"), (0.0, 1.0));
+    }
+
+    #[test]
+    fn a_motion_that_starts_anew_does_not_take_the_row_back() {
+        let places = |list: &[(&str, f32)]| list.iter().map(|&(k, x)| (k.to_string(), x, 28.0)).collect::<Vec<_>>();
+        let two = places(&[("a", -256.0), ("b", -228.0)]);
+        let mut row = Row::default();
+        row.sync(places(&[("a", -228.0)]), 0.0, 0);
+        row.sync(two.clone(), 1.0, 1);
+        row.sync(two.clone(), 0.5, 1);
+        assert_eq!((row.of("a"), row.of("b").1), ((14.0, 1.0), 0.5));
+        // the island is laid out for another reason half way: all of the way is left again, from here
+        row.sync(two.clone(), 1.0, 2);
+        assert_eq!((row.of("a"), row.of("b").1), ((14.0, 1.0), 0.5));
+        row.sync(two.clone(), 0.5, 2);
+        assert_eq!((row.of("a"), row.of("b").1), ((7.0, 1.0), 0.75));
+        row.sync(two, 0.0, 2);
+        assert_eq!(row.of("a"), (0.0, 1.0));
+    }
 
     fn standing(items: &[(&str, f32)], glass: (f32, f32)) -> Standing {
         let seats = items.iter().map(|&(key, x)| Seat { key: key.into(), icon: Some(key.into()), x, w: 44.0, seen: 1.0 }).collect();

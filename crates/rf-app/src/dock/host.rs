@@ -534,7 +534,7 @@ struct Dock {
     live_middle_glass: Option<Rect>,
     /// Live `(dx, dy)` pixel shift applied to `RightIsland` in One island compact mini mode so the whole pill stays centred.
     right_shift: (i32, i32),
-    /// The middle island is on its way to a new width (`width_glide.rs`).
+    /// An island is on its way to a new width (`width_glide.rs`).
     gliding: bool,
     /// How far the two ends of the left and the right island's glass were from their new places when that began (device px, along the
     /// edge), and how much of the way is left. Their windows stand still for it and only the drawing moves: Windows holds the app for
@@ -545,8 +545,11 @@ struct Dock {
     glass_from: Option<Rect>,
     /// The middle island is asked to start that motion with its next frame (all three go by its clock).
     glide_wanted: bool,
-    /// When the motion under way began and how long it takes (ms).
+    /// Counts the times it was asked, so that a wait for an earlier one does not end a later one.
+    glide_asked: u32,
+    /// When the motion under way began and how long it takes (ms), and its number: one that starts anew half way is another.
     glide_clock: Option<(Instant, u32)>,
+    glide_run: u32,
     /// How far (device px, along the edge) the middle island's glass begins after the layout's: a low dock sets its icons close
     /// together. Kept over a new layout, until the next frame says it anew.
     lead_shift: i32,
@@ -1306,11 +1309,11 @@ impl<V: Render + 'static> Render for Frame<V> {
         let [l, t, r, b] = if self.inset { insets_on(self.mon, self.kind, cx).margins } else { [0.0; 4] };
         let font = dock_font(cx);
         let root = div().size_full().when_some(font, |d, f| d.font_family(f)).pl(px(l)).pt(px(t));
-        // (while the dock goes to another width the window may have just got another size, and the first frame may not know it yet:
-        // measured from the window's far end the island was drawn beside its place in that frame)
-        match gliding_length(self.mon, self.kind, cx).filter(|_| self.inset) {
-            Some(length) if dock_edge(cx).is_vertical() => root.pr(px(r)).child(div().w_full().h(px(length)).child(self.inner.clone())),
-            Some(length) => root.pb(px(b)).child(div().h_full().w(px(length)).child(self.inner.clone())),
+        // (on its way to another width the window has just got another size, and the first frame may not know it yet: measured from the
+        // window's far end the island was drawn beside its place in that frame)
+        match stretch_of(self.mon, self.kind, cx).filter(|_| self.inset) {
+            Some(s) if dock_edge(cx).is_vertical() => root.pr(px(r)).child(div().w_full().h(px(s.now)).child(self.inner.clone())),
+            Some(s) => root.pb(px(b)).child(div().h_full().w(px(s.now)).child(self.inner.clone())),
             None => root.pr(px(r)).pb(px(b)).child(self.inner.clone()),
         }
     }
@@ -1354,7 +1357,31 @@ pub fn set_middle_width(mon: MonId, width: f32, low_saving: f32, glide: bool, cx
     set_width(mon, Kind::Middle, width, cx)
 }
 
-/// Whether the middle island is to start the motion with this frame (asked once).
+/// [`set_width`] for a side island, as a motion from what is on the screen: its glass goes to the new width, and what stands beside it
+/// goes along.
+pub fn set_side_width(mon: MonId, kind: Kind, width: f32, cx: &mut App) -> bool {
+    let glide = crate::settings::animations() && can_glide(mon, cx);
+    if let Some(dock) = host_mut(cx).and_then(|h| h.dock_mut(mon)).filter(|d| glide && d.middle.is_some()) {
+        dock.gliding = true;
+        dock.glide_wanted = true;
+        dock.glide_asked = dock.glide_asked.wrapping_add(1);
+        let asked = dock.glide_asked;
+        // (a middle island that is not drawn does not start it: the island is at its new width all the same)
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(Duration::from_millis(500)).await;
+            cx.update(|cx| {
+                let mine = cx.try_global::<Host>().and_then(|h| h.dock(mon)).is_some_and(|d| d.glide_asked == asked);
+                if mine && take_glide_wanted(mon, cx) {
+                    set_glide(mon, 0.0, cx);
+                }
+            });
+        })
+        .detach();
+    }
+    set_width(mon, kind, width, cx)
+}
+
+/// Whether a side island waits for the middle one to start the motion to its new width (asked once).
 pub fn take_glide_wanted(mon: MonId, cx: &mut App) -> bool {
     host_mut(cx).and_then(|h| h.dock_mut(mon)).is_some_and(|d| std::mem::take(&mut d.glide_wanted))
 }
@@ -1367,6 +1394,7 @@ pub fn begin_glide(mon: MonId, dur: u32, cx: &mut App) {
         let by = |d: i32| (d as f32 * dock.stretch_left).round() as i32;
         dock.stretch = dock.stretch.map(|(a, b)| (by(a), by(b)));
         dock.stretch_left = 1.0;
+        dock.glide_run = dock.glide_run.wrapping_add(1);
     }
 }
 
@@ -1389,12 +1417,25 @@ fn shape_sides(dock: &Dock, edge: DockEdge) {
     }
 }
 
-/// The length (logical px) of this side island's glass while it goes along with the middle one; `None` at rest.
-fn gliding_length(mon: MonId, kind: Kind, cx: &App) -> Option<f32> {
+/// A side island whose glass goes to another width.
+#[derive(Clone, Copy, Debug)]
+pub struct Stretch {
+    /// How much of the way is left (1 to 0).
+    pub left: f32,
+    /// The glass's length now and at the end of the way (logical px); the content is laid out for the end.
+    pub now: f32,
+    pub end: f32,
+    /// Which motion it is: another number is a new one.
+    pub run: u32,
+}
+
+/// That motion of this side island; `None` at rest.
+pub fn stretch_of(mon: MonId, kind: Kind, cx: &App) -> Option<Stretch> {
     let host = cx.try_global::<Host>()?;
     let (dock, edge) = (host.dock(mon)?, host.prefs.position);
-    let geo = dock.geo_now(edge).filter(|_| dock.stretch[usize::from(kind == Kind::Right)] != (0, 0))?;
-    Some(layout::edge_axes(geo.glass(kind), edge).width() as f32 / geo.scale)
+    let from = dock.stretch[usize::from(kind == Kind::Right)];
+    let length = |g: Geo| layout::edge_axes(g.glass(kind), edge).width() as f32 / g.scale;
+    (from != (0, 0)).then_some(Stretch { left: dock.stretch_left, now: length(dock.geo_now(edge)?), end: length(dock.geo?), run: dock.glide_run })
 }
 
 /// Whether a change of the middle island's width can be shown as a motion: the dock is up and still, and no panel is open on it (a
@@ -1651,14 +1692,9 @@ pub fn request_layout(cx: &mut App) {
             // (on its way to a new width the dock is laid out for the end of it, and drawn from where it is)
             let glides = dock.gliding;
             let was = dock.geo_now(edge);
-            // (a side island whose own width changes at that moment has it at once, and goes along by its outer end)
             let from = |kind: Kind| {
-                let end = |g: Geo| {
-                    let axes = layout::edge_axes(g.glass(kind), edge);
-                    if kind == Kind::Left { axes.left } else { axes.right }
-                };
-                let by = was.filter(|_| glides).map_or(0, |was| end(was) - end(geo));
-                (by, by)
+                let to = layout::edge_axes(geo.glass(kind), edge);
+                was.filter(|_| glides).map(|g| layout::edge_axes(g.glass(kind), edge)).map_or((0, 0), |was| (was.left - to.left, was.right - to.right))
             };
             // (a layout that moves nothing here, for another monitor's dock or a height, leaves a motion under way alone; one that does
             // starts it again from what is drawn)
@@ -1668,6 +1704,7 @@ pub fn request_layout(cx: &mut App) {
                 dock.stretch_left = 1.0;
                 dock.glass_from = dock.live_middle_glass.filter(|_| glides);
                 dock.glide_wanted = glides;
+                dock.glide_run = dock.glide_run.wrapping_add(1);
             }
             dock.geo = Some(geo);
             let drop = side_drop_for(tall, layout::edge_axes(geo.glass(Kind::Right), edge).height(), geo.unit, geo.side_unit, &sq);
@@ -2776,7 +2813,9 @@ fn open_dock(d: &monitors::Display, cx: &mut App) {
         stretch_left: 0.0,
         glass_from: None,
         glide_wanted: false,
+        glide_asked: 0,
         glide_clock: None,
+        glide_run: 0,
         lead_shift: 0,
         slide_offset: (0, 0),
         region: None,
@@ -4424,7 +4463,9 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
         stretch_left: 0.0,
         glass_from: None,
         glide_wanted: false,
+        glide_asked: 0,
         glide_clock: None,
+        glide_run: 0,
         lead_shift: 0,
         slide_offset: (0, 0),
         region: None,
