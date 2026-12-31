@@ -405,8 +405,7 @@ impl ConflictView {
             let (title, desc) = text(r.clone());
             let on = ix == self.hl;
             col = col.child(
-                h_flex()
-                    .id(("big", ix))
+                rf_ui::a11y::option(h_flex().id(("big", ix)), title, on)
                     .px_3()
                     .py_2p5()
                     .gap_3()
@@ -493,8 +492,7 @@ impl ConflictView {
 }
 
 fn button(p: &Palette, id: &'static str, text: &'static str, primary: bool) -> Stateful<Div> {
-    div()
-        .id(id)
+    rf_ui::a11y::button(div().id(id), text)
         .min_w(px(96.))
         .h(px(32.))
         .px_4()
@@ -584,8 +582,7 @@ impl Render for ConflictView {
                 .gap_2()
                 .items_center()
                 .when(!folders, |d| d.child(
-                    div()
-                        .id("cf-newer")
+                    rf_ui::a11y::link(div().id("cf-newer"), t!("Yalnızca daha yenileri değiştir"))
                         .text_sm()
                         .text_color(p.accent)
                         .cursor_pointer()

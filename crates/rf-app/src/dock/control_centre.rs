@@ -1533,8 +1533,12 @@ impl CcView {
         let (hover, pressed) = (look.pal.hover_fill().hsla(), look.pal.pressed_fill().hsla());
         let glyph = if lit { look.on_accent } else { look.pal.text().hsla() };
         let ring = if lit { look.on_accent } else { look.accent };
-        div()
-            .id(id)
+        let base = div().id(id);
+        let base = match tip {
+            Some(tip) => rf_ui::a11y::button(base, tip),
+            None => base,
+        };
+        base
             .size(px(size))
             .flex_shrink_0()
             .flex()
@@ -1574,7 +1578,7 @@ impl CcView {
             Some(kind) => {
                 let stop = self.stop(id, 1, cx);
                 let tip = if text.active { t!("Kapat") } else { t!("Aç") };
-                self.round_button((id, 1usize), icon, 40.0, text.active, look, (Some(&stop), Some(tip))).on_click(cx.listener(move |this, _, _, cx| {
+                rf_ui::a11y::toggle_button(self.round_button((id, 1usize), icon, 40.0, text.active, look, (Some(&stop), Some(tip))), tip, text.active).on_click(cx.listener(move |this, _, _, cx| {
                     // (the press is the button's: the tile under it does not open)
                     cx.stop_propagation();
                     match kind {
@@ -1585,8 +1589,7 @@ impl CcView {
             }
             None => self.round_button((id, 1usize), icon, 40.0, text.active, look, (None, None)),
         };
-        h_flex()
-            .id(id)
+        rf_ui::a11y::toggle_button(h_flex().id(id), text.title.clone(), open)
             .flex_1()
             .min_w_0()
             .h(px(cc_model::TILE_H))
@@ -1681,7 +1684,8 @@ impl CcView {
         let several = media.sources > 1;
         let source = div().id("cc-source").truncate().text_xs().text_color(secondary).child(cc_model::media_source_line(&app, media.source, media.sources)).when(several, |d| {
             let (stop, ring, hover) = (self.stop("cc-source", 0, cx), look.accent, look.pal.text().hsla());
-            d.cursor_pointer()
+            rf_ui::a11y::button(d, t!("Sonraki kaynak"))
+                .cursor_pointer()
                 .track_focus(&stop)
                 .rounded(px(4.))
                 .border_1()
@@ -1721,8 +1725,7 @@ impl CcView {
             let c = if on { look.pal.text().hsla() } else { secondary.opacity(0.45) };
             let ring = look.accent;
             let focus = self.stop(id, 0, cx);
-            div()
-                .id(id)
+            rf_ui::a11y::menu_button(div().id(id), tip, on)
                 .size(px(32.))
                 .flex()
                 .items_center()
@@ -1797,7 +1800,7 @@ impl CcView {
     }
 
     /// A slider `width` wide (the cards' are `SLIDER_W`; a mixer row's is narrower).
-    fn slider_of(&self, which: usize, frac: f32, width: f32, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+    fn slider_of(&self, which: usize, frac: f32, width: f32, look: &Look, label: SharedString, cx: &mut Context<Self>) -> AnyElement {
         let width = width.max(crate::liquid::SL_REST_W + 2.0 * crate::liquid::SL_BORDER);
         let group: SharedString = format!("cc-slider-{which}").into();
         let dragging = self.drag == Some(which);
@@ -1807,8 +1810,7 @@ impl CcView {
         let (track, lane) = crate::liquid::slider_parts(which + 40, group.clone(), &look.theme, width - 2.0 * crate::liquid::SL_BORDER, frac, dragging);
         let focus = self.stop("cc-slider", which, cx);
         let ring = look.accent;
-        div()
-            .id(("cc-slider", which))
+        rf_ui::a11y::slider(div().id(("cc-slider", which)), label, f64::from(frac), 0.0, 1.0)
             .group(group)
             .relative()
             .w(px(width))
@@ -1919,7 +1921,7 @@ impl CcView {
             let mut item = h_flex().w(px(cc_model::swap_width(share, open_w))).h_full().flex_shrink_0().gap(px(cc_model::ROW_GAP)).items_center().overflow_hidden().child(head);
             // (a side that is only its button has no slider to stop at with the keyboard)
             if share > 0.02 {
-                item = item.child(self.slider_of(which, frac, slider_w, look, cx));
+                item = item.child(self.slider_of(which, frac, slider_w, look, if side == 0 { t!("Hoparlör") } else { t!("Mikrofon") }.into(), cx));
             }
             row = row.child(item);
         }
@@ -1944,7 +1946,7 @@ impl CcView {
                 .child(
                     row.children(has_mixer.then(|| {
                         let stop = self.stop("cc-mixer", 0, cx);
-                        self.round_button("cc-mixer", L::AppWindow, cc_model::HEAD, self.is_open(Detail::Mixer), look, (Some(&stop), Some(t!("Uygulama sesleri"))))
+                        rf_ui::a11y::toggle_button(self.round_button("cc-mixer", L::AppWindow, cc_model::HEAD, self.is_open(Detail::Mixer), look, (Some(&stop), Some(t!("Uygulama sesleri")))), t!("Uygulama sesleri"), self.is_open(Detail::Mixer))
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_detail(Detail::Mixer, cx)))
                     }))
                     .child(chevron),
@@ -2025,22 +2027,26 @@ impl CcView {
     /// it is a choice (a keyboard stop, lit under the pointer); without, a line to read.
     #[allow(clippy::too_many_arguments)]
     fn detail_row(&self, id: (&'static str, usize), icon: Option<L>, text: String, note: Option<String>, mark: Option<L>, look: &Look, click: Option<RowClick>, cx: &mut Context<Self>) -> AnyElement {
-        self.detail_row_body(id, icon, div().flex_1().min_w_0().truncate().child(text), note, mark, look, click, cx)
+        let label = text.clone();
+        self.detail_row_body(id, icon, div().flex_1().min_w_0().truncate().child(text), label, None, note, mark, look, click, cx)
     }
 
     /// A [`Self::detail_row`] whose middle is `body` (it takes the room that is left).
     #[allow(clippy::too_many_arguments)]
-    fn detail_row_body(&self, id: (&'static str, usize), icon: Option<L>, body: impl IntoElement, note: Option<String>, mark: Option<L>, look: &Look, click: Option<RowClick>, cx: &mut Context<Self>) -> AnyElement {
-        self.detail_row_sized(id, cc_model::DETAIL_ROW_H, icon, body, note, mark, look, click, cx)
+    fn detail_row_body(&self, id: (&'static str, usize), icon: Option<L>, body: impl IntoElement, label: String, checked: Option<bool>, note: Option<String>, mark: Option<L>, look: &Look, click: Option<RowClick>, cx: &mut Context<Self>) -> AnyElement {
+        self.detail_row_sized(id, cc_model::DETAIL_ROW_H, icon, body, label, checked, note, mark, look, click, cx)
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn detail_row_sized(&self, id: (&'static str, usize), height: f32, icon: Option<L>, body: impl IntoElement, note: Option<String>, mark: Option<L>, look: &Look, click: Option<RowClick>, cx: &mut Context<Self>) -> AnyElement {
+    fn detail_row_sized(&self, id: (&'static str, usize), height: f32, icon: Option<L>, body: impl IntoElement, label: String, checked: Option<bool>, note: Option<String>, mark: Option<L>, look: &Look, click: Option<RowClick>, cx: &mut Context<Self>) -> AnyElement {
         let (hover, pressed) = (look.pal.hover_fill().hsla(), look.pal.pressed_fill().hsla());
         let secondary = look.pal.text_secondary().hsla();
         let ring = look.accent;
-        let row = h_flex()
-            .id(id)
+        let base = match checked {
+            Some(on) => rf_ui::a11y::checkbox(h_flex().id(id), label, on),
+            None => rf_ui::a11y::list_item(h_flex().id(id), label, icon == Some(L::Check)),
+        };
+        let row = base
             .h(px(height))
             .flex_shrink_0()
             .px(px(8.))
@@ -2155,6 +2161,7 @@ impl CcView {
     #[allow(clippy::too_many_arguments)]
     fn mixer_row(&self, slot: usize, id: (&'static str, usize), picture: AnyElement, tip: SharedString, frac: f32, muted: bool, slider_width: f32, look: &Look, cx: &mut Context<Self>) -> AnyElement {
         let secondary = look.pal.text_secondary().hsla();
+        let slider_tip = tip.clone();
         let value = if muted {
             Icon::new(L::VolumeX).size(icon::XS).text_color(secondary).into_any_element()
         } else {
@@ -2177,7 +2184,7 @@ impl CcView {
                     .tooltip(move |_, cx| rf_ui::tooltip::text(&tip, cx))
                     .child(picture),
             )
-            .child(self.slider_of(SL_APP + slot, frac, slider_width, look, cx))
+            .child(self.slider_of(SL_APP + slot, frac, slider_width, look, slider_tip, cx))
             .child(h_flex().w(px(MIXER_VALUE_W)).flex_shrink_0().justify_end().child(value))
             .into_any_element()
     }
@@ -2288,6 +2295,11 @@ impl CcView {
                 // (the names of the networks in range are location data to Windows: with location off it does not give them)
                 rows.push(self.detail_note(t!("Ağları listelemek için Windows'ta konum izni gerekiyor"), look));
                 rows.push(self.detail_link("cc-wifi-location", t!("Konum ayarları"), "ms-settings:privacy-location", look, cx));
+                // (Windows' own list needs no such permission: a network can be changed there with location off, issue 8492. It is
+                // Explorer's, so it is offered only while Explorer runs)
+                if self.windows_shell {
+                    rows.push(self.detail_link("cc-wifi-windows-list", t!("Windows'un ağ listesini aç"), "ms-availablenetworks:", look, cx));
+                }
             }
             RadioPower::On => {
                 let now = self.now_ms();
@@ -2341,7 +2353,7 @@ impl CcView {
         let mark = if self.wifi_auto { L::SquareCheck } else { L::Square };
         let body = div().flex_1().min_w_0().truncate().text_xs().child(t!("Otomatik bağlan"));
         // (measured on the user's screen: so the box stands under the left edge of the field above, and its text under the field's text)
-        v_flex().flex_shrink_0().pl(px(20.)).child(self.detail_row_body(("cc-wifi-auto", 0), Some(mark), body, None, None, look, Some(click), cx)).into_any_element()
+        v_flex().flex_shrink_0().pl(px(20.)).child(self.detail_row_body(("cc-wifi-auto", 0), Some(mark), body, t!("Otomatik bağlan").to_string(), Some(self.wifi_auto), None, None, look, Some(click), cx)).into_any_element()
     }
 
     /// The row with the field for a network's password, and the button that connects with it.
@@ -2418,7 +2430,7 @@ impl CcView {
                                 .gap(px(1.))
                                 .child(div().line_height(px(18.)).truncate().child(d.name.clone()))
                                 .child(div().text_xs().line_height(px(16.)).text_color(look.pal.text_secondary().hsla()).truncate().child(state));
-                            self.detail_row_sized(("cc-bt-device", i), cc_model::DETAIL_TWO_LINE_ROW_H, Some(icon), body, battery, None, look, click, cx)
+                            self.detail_row_sized(("cc-bt-device", i), cc_model::DETAIL_TWO_LINE_ROW_H, Some(icon), body, format!("{} {}", d.name, state), None, battery, None, look, click, cx)
                         }
                         None => self.detail_row(("cc-bt-device", i), Some(icon), d.name.clone(), battery, None, look, click, cx),
                     };
@@ -2559,8 +2571,7 @@ impl CcView {
             let head = if several {
                 let (stop, ring) = (self.stop("cc-screen", i, cx), look.accent);
                 let (hover, pressed) = (look.pal.hover_fill().hsla(), look.pal.pressed_fill().hsla());
-                div()
-                    .id(("cc-screen", i))
+                rf_ui::a11y::option(div().id(("cc-screen", i)), format!("{} {}", t!("Parlaklık"), i + 1), is_open)
                     .size(px(cc_model::HEAD))
                     .flex_shrink_0()
                     .flex()
@@ -2584,7 +2595,7 @@ impl CcView {
             };
             let mut item = h_flex().w(px(cc_model::swap_width(share, open_w))).h_full().flex_shrink_0().gap(px(cc_model::ROW_GAP)).items_center().overflow_hidden().child(head);
             if share > 0.02 {
-                item = item.child(self.slider_of(SL_SCREEN + i, b.fraction(), slider_w, look, cx));
+                item = item.child(self.slider_of(SL_SCREEN + i, b.fraction(), slider_w, look, if several { format!("{} {}", t!("Parlaklık"), i + 1).into() } else { t!("Parlaklık").into() }, cx));
             }
             row = row.child(item);
         }
@@ -2607,8 +2618,9 @@ impl CcView {
         let mut left = h_flex().gap(px(gap)).items_center();
         for q in quick {
             let stop = self.stop("cc-quick", q as usize, cx);
+            let tip = q.tip(&state, words);
             left = left.child(
-                self.round_button(("cc-quick", q as usize), q.icon(&state), size, q.lit(&state), look, (Some(&stop), Some(q.tip(&state, words))))
+                rf_ui::a11y::toggle_button(self.round_button(("cc-quick", q as usize), q.icon(&state), size, q.lit(&state), look, (Some(&stop), Some(tip))), tip, q.lit(&state))
                     .on_click(cx.listener(move |this, _, _, cx| this.press_quick(q, cx))),
             );
         }
