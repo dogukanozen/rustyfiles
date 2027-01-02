@@ -232,8 +232,7 @@ fn bar(p: &Palette, frac: Option<f32>, color: Hsla, w: Option<f32>) -> Div {
 }
 
 fn icon_button(id: impl Into<ElementId>, p: &Palette, icon: L, tip: &'static str, on_click: impl Fn(&mut Window, &mut App) + 'static) -> AnyElement {
-    div()
-        .id(id)
+    rf_ui::a11y::button(div().id(id), tip)
         .size(px(22.))
         .flex_shrink_0()
         .flex()
@@ -253,8 +252,8 @@ fn icon_button(id: impl Into<ElementId>, p: &Palette, icon: L, tip: &'static str
 }
 
 fn text_button(id: impl Into<ElementId>, p: &Palette, label: impl Into<SharedString>, primary: bool, on_click: impl Fn(&mut Window, &mut App) + 'static) -> AnyElement {
-    div()
-        .id(id)
+    let label: SharedString = label.into();
+    rf_ui::a11y::button(div().id(id), label.clone())
         .h(px(22.))
         .px_2()
         .flex_shrink_0()
@@ -265,7 +264,7 @@ fn text_button(id: impl Into<ElementId>, p: &Palette, label: impl Into<SharedStr
         .cursor_pointer()
         .when(primary, |d| d.bg(p.accent).text_color(p.accent_text).hover(|s| s.opacity(0.9)))
         .when(!primary, |d| d.text_color(p.text).border_1().border_color(p.border).hover(|s| s.bg(p.hover)).active(|s| s.bg(p.pressed)))
-        .child(label.into())
+        .child(label)
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
             on_click(window, cx)
@@ -422,8 +421,7 @@ pub(crate) fn strip(ops: &Entity<Ops>, p: &Palette, avail: f32, window: AnyWindo
     // (its tooltip names the Status Center it opens, except under a failure: there it is the whole reason, as the strip
     // cuts it, and an SFTP cut's "Not copied" lists the items left on the server)
     let main = |tip: String| {
-        h_flex()
-            .id("transfer-strip-main")
+        rf_ui::a11y::button(h_flex().id("transfer-strip-main"), tip.clone())
             .h_full()
             .flex_1()
             .min_w_0()
@@ -510,8 +508,7 @@ pub(crate) fn strip(ops: &Entity<Ops>, p: &Palette, avail: f32, window: AnyWindo
     };
     let chip = {
         let ops = ops.clone();
-        div()
-            .id("strip-more")
+        rf_ui::a11y::button(div().id("strip-more"), t!("Durum Merkezi"))
             .h(px(18.))
             .min_w(px(26.))
             .px_1p5()
@@ -570,8 +567,7 @@ pub(crate) fn cards(ops: &Entity<Ops>, p: &Palette, bottom: f32, window: AnyWind
     if stack.more > 0 {
         let ops = ops.clone();
         col = col.child(
-            div()
-                .id("cards-more")
+            rf_ui::a11y::button(div().id("cards-more"), t!("Durum Merkezi"))
                 .h(px(22.))
                 .px_2()
                 .flex()
@@ -589,7 +585,7 @@ pub(crate) fn cards(ops: &Entity<Ops>, p: &Palette, bottom: f32, window: AnyWind
     }
     for id in &stack.shown {
         let Some(v) = views.iter().find(|v| v.id == *id) else { continue };
-        let card = card(ops, p, v, primary_answer(cx));
+        let card = card(ops, p, v, primary_answer(cx), ops.read(cx).asked_in_dialog(v.id, cx));
         col = col.child(if animate {
             // slides up and fades in once (the id is the operation's, so a redraw does not restart it)
             card.with_animation(("card-in", v.id as usize), Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()), |el, t| el.opacity(t).mb(px(-10. * (1. - t)))).into_any_element()
@@ -600,7 +596,7 @@ pub(crate) fn cards(ops: &Entity<Ops>, p: &Palette, bottom: f32, window: AnyWind
     Some(col.into_any_element())
 }
 
-fn card(ops: &Entity<Ops>, p: &Palette, v: &OpView, chosen: crate::settings::ConflictPrimary) -> Stateful<Div> {
+fn card(ops: &Entity<Ops>, p: &Palette, v: &OpView, chosen: crate::settings::ConflictPrimary, in_dialog: bool) -> Stateful<Div> {
     let id = v.id as usize;
     let shell = v_flex()
         .id(("card", id))
@@ -664,16 +660,18 @@ fn card(ops: &Entity<Ops>, p: &Palette, v: &OpView, chosen: crate::settings::Con
             // a button the operation brought itself (the folder organizer's "Geri al")
             let own = v.action.clone().map(|(label, run)| text_button(("card-act", id), p, label, false, move |_, cx| run(cx)));
             shell
-                .child(title(L::CircleCheck, green, v.title.clone()))
-                .child(div().text_xs().text_color(p.text_secondary).child(match v.took_ms {
-                    Some(ms) => crate::status_center::completed_in(ms),
-                    None => t!("Tamamlandı").to_string(),
-                }))
+                .child(if v.nothing_done { title(L::SkipForward, p.text_secondary, v.title.clone()) } else { title(L::CircleCheck, green, v.title.clone()) })
+                .child(div().text_xs().text_color(p.text_secondary).child(crate::status_center::done_text(v.took_ms, v.skipped, v.nothing_done)))
                 .child(h_flex().gap_2().items_center().children(open).children(undo).children(own).child(div().flex_1()).child(dismiss))
         }
         Stage::Result(Outcome::Cancelled) => shell
             .child(h_flex().gap_2().items_center().child(div().flex_1().min_w_0().child(title(L::CircleSlash, p.text_secondary, v.title.clone()))).child(dismiss))
             .child(div().text_xs().text_color(p.text_secondary).child(t!("İptal edildi"))),
+        // the dialog in the middle of the window asks: the card only says what the copy waits for, as the strip does. Its own
+        // buttons cannot be reached behind the dialog (issue 8969)
+        Stage::Asking if in_dialog => shell
+            .child(title(L::TriangleAlert, p.text_secondary, v.title.clone()))
+            .child(div().text_xs().text_color(p.text_secondary).child(waiting_text())),
         Stage::Asking => shell
             .border_color(asking_color().opacity(0.8))
             .child(h_flex().gap_2().items_center().child(div().flex_1().min_w_0().child(title(L::TriangleAlert, asking_color(), v.title.clone()))).child(cancel))
